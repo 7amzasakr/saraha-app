@@ -1,16 +1,12 @@
 import { Schema ,Types, model} from "mongoose"
 
 
-
-
-
-
 const messageScema = new Schema(
     {
         content :{
             type :String,
             required : function (){
-                this.images?.length?false:true
+                return this.images?.length?false:true
             }
         },
             images:{
@@ -20,6 +16,16 @@ const messageScema = new Schema(
                 type :Types.ObjectId,
                 required:true,
                 ref:"User"
+            },
+            from : {
+                type : Types.ObjectId,
+                ref : "User",
+                required : true
+            },
+            conversation: {
+                type: Types.ObjectId,
+                ref: "Conversation",
+                required:false
             }
     },{
         timestamps : true,

@@ -11,6 +11,9 @@ import { sendEmail } from "../../utils/security/email/sendEmail.js"
 import { compareHash, createHash } from "../../utils/security/hach.js"
 import { ProviderEnum } from "./user.types.js"
 import { nanoid } from "nanoid"
+import { loginAttemptsKey, loginBlockKey } from "../../utils/redis-servces.js"
+
+
 const googleClient = new OAuth2Client()
 
 const calcBlockSecs = (count)=>{
@@ -81,30 +84,105 @@ export const signupService = async ({fullname , email , gender,password , phone 
 
 
 export const loginService = async (identifier,password)=>{
-    const user =await userModel.findOne({
-        $or : [
-            {email  : identifier},
-            {userName : identifier},
+    
+    const user = await userModel.findOne({
+        $or: [
+            { email: identifier },
+            { userName: identifier }
         ]
-    })
-    if(!user){
-        errorRes({
-            msg : "invalid credentials",
-            statusCode : 400
-        })
+    });
+
+    if (!user) {
+        errorRes({ msg: "invalid credentials", statusCode: 400 });
     }
 
-    
-    const isPasswordMatch = await compareHash(password,user.password)
+    if (!user.confirmedAt) {
+        errorRes({ msg: "confirm email first", statusCode: 403 });
+    }
 
+    const blockKey = loginBlockKey(user._id);
+    const attemptsKeyRedis = loginAttemptsKey(user._id);
+
+    const blocked = await redisClient.get(blockKey);
+
+    if (blocked) {
+        const ttl = await redisClient.ttl(blockKey);
+
+        errorRes({
+            msg: `account temporarily blocked, try again after ${Math.max(ttl, 0)} seconds`,
+            statusCode: 403
+        });
+    }
+
+    if (
+        typeof password !== "string" ||
+        typeof user.password !== "string"
+    ) {
+       errorRes({
+        msg: "invalid credentials",
+        statusCode: 400
+    })
+}
+   
+const isPasswordMatch = await compareHash(password, user.password)
     if(!isPasswordMatch){
+        const attempts = await redisClient.incr(attemptsKeyRedis)
+
+        if(attempts === 1){
+            await redisClient.expire(attemptsKeyRedis,5*60)
+        }
+
+        if(attempts >= 5){
+            await redisClient.set(blockKey , "1",{
+                expiration :{
+                    type : "EX",
+                    value : 5*60,
+                }
+            })
+            errorRes({
+                msg : "too many failed attempts, try again after 5 minutes",
+                statusCode : 403
+            })
+        }
+
          errorRes({
             msg : "invalid credentials",
             statusCode : 400
         })
     }
 
-    const jwtid = nanoid()
+    
+    await redisClient.del(attemptsKeyRedis);
+
+    if (user.twoStepVerification) {
+        const otp = String(random(6));
+
+        user.loginOtp = {
+            code: await createHash(otp),
+            expireIn: new Date(Date.now() + 5 * 60 * 1000)
+        };
+
+        await user.save();
+
+        await sendEmail({
+            to: user.email,
+            subject: "Login verification code",
+            html: emailTemplate({
+                otp,
+                subject: "Login verification code"
+            })
+        });
+
+        return {
+            data: {
+                requiresTwoStepVerification: true,
+                msg: "OTP sent to your email"
+            }
+        };
+    }
+
+    const jwtid = nanoid();
+
 
     const accessToken =jwt.sign({
         _id : user._id,
@@ -138,6 +216,202 @@ export const loginService = async (identifier,password)=>{
     
 }
 
+export const confirmLoginOtp = async (identifier,otp)=>{
+    const user = await userModel.findOne({
+        $or :[
+            {email : identifier},
+            {userName:identifier}
+        ]
+    })
+    if(!user){
+        errorRes({
+            msg:"invalid credentials",
+            statusCode:400
+        })
+    }
+    if(!user.twoStepVerification){
+        errorRes({
+            msg:"two-step verification is not enabled",
+            statusCode:400
+        })
+    }
+
+    if(!user.loginOtp?.code || !user.loginOtp?.expireIn){
+        errorRes({
+            msg:"request a new login OTP",
+            statusCode:400
+        })
+    }
+
+    if(new Date(user.loginOtp.expireIn).getTime()<=Date.now()){
+        user.loginOtp = undefined;
+        await user.save();
+
+        errorRes({
+            msg: "OTP expired",
+            statusCode: 400
+        })
+    }
+
+    const isOtpCorrect = await compareHash(
+        String(otp),
+        user.loginOtp.code
+    );
+
+    if (!isOtpCorrect) {
+        errorRes({
+            msg: "invalid OTP",
+            statusCode: 400
+        });
+    }
+
+    user.loginOtp = undefined;
+    await user.save();
+
+    const jwtid = nanoid();
+
+    const accessToken = jwt.sign(
+        {
+            _id: user._id,
+            email: user.email
+        },
+        process.env.ACCESS_TOKEN_SECRET,
+        {
+            expiresIn: "30m",
+            jwtid
+        }
+    );
+
+    const refreshToken = jwt.sign(
+        {
+            _id: user._id,
+            email: user.email
+        },
+        process.env.REFRESH_TOKEN_SECRET,
+        {
+            expiresIn: "7d",
+            jwtid
+        }
+    );
+
+    await redisClient.set(
+        userSessionJwtIdKey(user._id, jwtid),
+        jwtid,
+        {
+            expiration: {
+                type: "EX",
+                value: 7 * 24 * 60 * 60
+            }
+        }
+    );
+
+    return {
+        data: {
+            accessToken,
+            refreshToken
+        }
+    };
+}
+
+export const enableTwoStepVerification = async (userId)=>{
+    const user = await userModel.findById(userId)
+
+    if(!user){
+        errorRes({
+            msg : "user not found",
+            statusCode : 404
+        })
+    }
+
+    if(user.provider !== ProviderEnum.system){
+        errorRes ({
+            msg:"two-step verification is available for system accounts only",
+            statusCode:400
+        })
+    }
+
+    if(user.twoStepVerification){
+        errorRes({
+            msg:"two-step verification is already enabled",
+            statusCode:400
+        })
+    }
+
+    const otp = String(random(6))
+
+    user.loginOtp = {
+        code :await createHash(otp),
+        expireIn :new Date(Date.now() +5*60*1000)
+    }
+
+    await user.save()
+
+    await sendEmail({
+        to : user.email,
+        subject:"Enable two-step verification",
+        html:emailTemplate({
+            otp,
+            subject:"Enable two-step verification"
+        })
+    })
+
+    return {
+        data:{
+            msg:"OTP sent to your email"
+        }
+    }
+
+}
+
+export const confirmEnableTwoStepVerification = async (userId,otp)=>{
+    const user = await userModel.findById(userId)
+    if(!user){
+        errorRes({
+            msg:"user not found",
+            statusCode:404
+        })
+    }
+
+    if(!user.loginOtp || !user.loginOtp.code){
+        errorRes({
+            msg:"request an OTP first",
+            statusCode:400
+        })
+    }
+
+    if(user.loginOtp.expireIn.getTime()<= Date.now()){
+        user.loginOtp = undefined
+        await user.save()
+        errorRes({
+            msg:"OTP exipred",
+            statusCode:400
+        })
+    }
+
+
+    const isOtpCorrect = await compareHash(
+        String(otp),
+        user.loginOtp.code
+    )
+
+    if(!isOtpCorrect){
+        errorRes({
+            msg: "invalid OTP",
+            statusCode: 400
+        })
+    }
+    user.twoStepVerification = true;
+    user.loginOtp = undefined;
+
+    await user.save();
+
+    return {
+        data: {
+            msg: "two-step verification enabled successfully"
+        }
+    }
+
+}
 
 export const refreshToken = async (authorization)=>{
      const {user, jti} = await decodeToken({authorization,tokenType:tokenEnum.refresh})    
@@ -396,9 +670,6 @@ export const resetPassword = async (email,otp,password)=>{
     }
 
 }
-
-
-
 
 // export const checkOtp = async (user,otp)=>{
 //     if(!user.otp || user.otp.expireIn<Date.now()){

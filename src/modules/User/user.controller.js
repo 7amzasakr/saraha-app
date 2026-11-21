@@ -4,7 +4,7 @@ import { validation } from "../../middlewares/validation.middlewate.js";
 import { uploadFile } from "../../utils/multer.js";
 import { successRes } from "../../utils/success.res.js";
 import { resetPasswordSchema } from "../User/user.validation.js";
-import { logout,confirmEmail, forgetPassSendOtp, googlelogin, loginService, logoutFromAllDevices, refreshToken, resentConfirmEmailOtp, resetPassword, signupService } from "./user.service.js";
+import { logout,confirmEmail, forgetPassSendOtp, googlelogin, loginService, logoutFromAllDevices, refreshToken, resentConfirmEmailOtp, resetPassword, signupService ,enableTwoStepVerification ,confirmEnableTwoStepVerification , confirmLoginOtp} from "./user.service.js";
 import { signupScema } from "./user.validation.js";
 const router = Router();
 
@@ -22,7 +22,8 @@ export const routes ={
     resentConfirmEmailOtp : "resend-confirm-otp", //POST
     logoutFromAllDevices : "/logout-from-all-devices", //POST
     logoutFromoneDevice : "/logout-from-one-device", //POST
-
+    enable2fa : "/enable-2fa", //POST
+    confirmEnable2fa :"/confirm-enable-2fa", //POST
 }
 
 
@@ -40,11 +41,51 @@ router.post(routes.signup,validation(signupScema), async (req,res)=>{
 
 router.post(routes.login,async(req,res)=>{
 
+   
+
+
     const {identifier,password}= req.body
+
+     console.log("LOGIN INPUT:", {
+        identifierType: typeof identifier,
+        passwordType: typeof password
+    });
+
+
     const {data} = await loginService(identifier,password)
     return successRes({res,data})
 })
 
+
+router.post("/confirm-login-otp", async (req, res) => {
+    const { identifier, otp } = req.body;
+
+    const { data } = await confirmLoginOtp(identifier, otp);
+
+    return successRes({
+        res,
+        data
+    });
+});
+
+
+router.post(routes.enable2fa,auth,async(req,res)=>{
+    const {data} = await enableTwoStepVerification(req.user._id)
+    return successRes({
+        res,
+        data
+    })
+})
+
+router.post(routes.confirmEnable2fa,auth,async(req,res)=>{
+
+    const {otp} = req.body;
+    const {data} = await confirmEnableTwoStepVerification(req.user._id , otp)
+    return successRes({
+        res,
+        data
+    })
+})
 
 router.get(routes.me,auth,async (req,res)=>{
     const user = req.user 
@@ -59,7 +100,6 @@ router.post(routes.refreshToken,async(req,res)=>{
         data
     })
 })
-
 
 router.post(routes.googleSignUp,async(req,res)=>{
 

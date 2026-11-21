@@ -83,7 +83,14 @@ const userSchema = new Schema(
             type : Date
         },
         blockedAt :Date,
-        //otp : otpSchema
+        twoStepVerification: {
+            type: Boolean,
+            default: false
+        },
+        loginOtp: {
+            type: otpSchema,
+            default: undefined
+        }
     },{
         timestamps : true,
         strict  :true,
