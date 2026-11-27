@@ -46,10 +46,10 @@ router.post(routes.login,async(req,res)=>{
 
     const {identifier,password}= req.body
 
-     console.log("LOGIN INPUT:", {
-        identifierType: typeof identifier,
-        passwordType: typeof password
-    });
+    //  console.log("LOGIN INPUT:", {
+    //     identifierType: typeof identifier,
+    //     passwordType: typeof password
+    // });
 
 
     const {data} = await loginService(identifier,password)

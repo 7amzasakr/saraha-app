@@ -4,7 +4,7 @@ import { userModel } from "../../DB/models/user.model.js"
 import { redisClient } from "../../DB/redis.connect.js"
 import { decodeToken, tokenEnum } from "../../middlewares/auth.midddleware.js"
 import { errorRes } from "../../utils/error.handel.js"
-import { attemptsBlockCountKey, attemptsBlockKey, attemptsKey, confrimEmailKey, resendOtpKey, userPrefixKey,userSessionJwtIdKey, userSessionJwtIdPrefixKey } from "../../utils/redis-servces.js"
+import { attemptsBlockCountKey, attemptsBlockKey, attemptsKey, confrimEmailKey, forgetPasswordKey, resendOtpKey, userPrefixKey,userSessionJwtIdKey, userSessionJwtIdPrefixKey } from "../../utils/redis-servces.js"
 import { random } from "../../utils/security/email/createOtp.js"
 import { emailTemplate } from "../../utils/security/email/emailTemplate.js"
 import { sendEmail } from "../../utils/security/email/sendEmail.js"
@@ -18,19 +18,19 @@ const googleClient = new OAuth2Client()
 
 const calcBlockSecs = (count)=>{
     const Block_Mins_Arr = [5, 15, 60, 300, 1440 ]
-    const index = Math.min(CountQueuingStrategy, Block_Mins_Arr.length)
+    const index = Math.min(count, Block_Mins_Arr.length)
     return Block_Mins_Arr[index - 1] *60
 }
 
 
 export const signupService = async ({fullname , email , gender,password , phone , bio ,age , userName })=>{
 
-        const isExist = await userModel.findOne({
-            $or : [
-                {email},
-                {userName}
-            ]
-        })
+    const isExist = await userModel.findOne({
+        $or : [
+            {email},
+            {userName}
+        ]
+    })
 
 
     if(isExist){
@@ -41,7 +41,7 @@ export const signupService = async ({fullname , email , gender,password , phone 
     }
 
     const otp = random(6)
-    sendEmail({
+    await sendEmail({
         to: email,
         subject:"confirm email",
         html : emailTemplate({otp,subject:"confirm email"})
@@ -81,7 +81,6 @@ export const signupService = async ({fullname , email , gender,password , phone 
         }
     }
 }   
-
 
 export const loginService = async (identifier,password)=>{
     
@@ -460,14 +459,6 @@ export const googlelogin = async(token)=>{
         })
     }
 
-
-
-
-
-
-
-
-
     const accessToken =jwt.sign({
             _id : user._id,
             email :  user.email
@@ -604,6 +595,10 @@ export const confirmEmail = async(email,otp)=>{
             })
 
         }
+        errorRes({
+            msg : "invalid OTP",
+            statusCode : 400
+        })
     }else{
         user.confirmedAt = Date.now()
         await user.save()
@@ -624,17 +619,27 @@ export const forgetPassSendOtp = async (email)=>{
     if(!user){
         return ;
     }
-
-    if(user.otp.expireIn>Date.now()){
-        return ;
-    }
+//expireIn
+    // if(user.otp.expireIn>Date.now()){
+    //     return ;
+    // }
 
     const otp = random(6)
-    user.otp.code = await createHash(otp)
-    user.otp.expireIn = Date.now() + 5*60*1000;
-    await user.save()
+    const redisKey = forgetPasswordKey(user._id);
 
-    sendEmail({
+    if(await redisClient.get(redisKey)) return {data:{}} 
+
+    await redisClient.set(redisKey,await createHash(otp),{
+        expiration : {
+            type: "EX",
+            value : 5*60
+        }
+    })
+
+    await redisClient.del(`${redisKey}:attempts`)
+
+
+    await sendEmail({
         to :email,
         subject : "forget password",
         html : emailTemplate({
@@ -642,7 +647,6 @@ export const forgetPassSendOtp = async (email)=>{
             subject : "forget password"
         })
     })
-
     return {
         data : {}
     }
@@ -659,11 +663,42 @@ export const resetPassword = async (email,otp,password)=>{
         })
     }
 
-    const hashedotp = await redisClient.get(confrimEmailKey(user._id))
+    const redisKey = forgetPasswordKey(user._id);
+    const hashedOtp = await redisClient.get(redisKey)
 
-    user.password = await createHash(password)
+    if(!hashedOtp){
+        errorRes({
+            msg : "OTP expired ot invalid",
+            statusCode : 400
+        })
+    }
 
+    const isOtpCorrect = await compareHash(
+        String(otp),
+        hashedOtp
+    )
+    const resetAttemptsKey = `${redisKey}:attempts`
+
+    if(!isOtpCorrect){
+        const attempts = await redisClient.incr(resetAttemptsKey)
+        if(attempts === 1 )await redisClient.expire(resetAttemptsKey,5*60)
+        if(attempts >=5){
+            await redisClient.del([redisKey,resetAttemptsKey])
+            errorRes({
+                msg : "too many attempts ",
+                statusCode : 429
+            })
+        }
+        errorRes({
+            msg : "invalid OTP",
+            statusCode : 400
+        })
+    }
+
+    user.password = await createHash(password);
     await user.save();
+
+    await redisClient.del([redisKey,attemptsKey]);
 
     return {
         data : {}

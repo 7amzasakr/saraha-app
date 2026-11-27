@@ -90,6 +90,10 @@ const userSchema = new Schema(
         loginOtp: {
             type: otpSchema,
             default: undefined
+        },
+        resetPasswordOtp : {
+            type : otpSchema,
+            default : undefined
         }
     },{
         timestamps : true,
