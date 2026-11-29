@@ -41,11 +41,13 @@ export const signupService = async ({fullname , email , gender,password , phone 
     }
 
     const otp = random(6)
-    await sendEmail({
-        to: email,
-        subject:"confirm email",
-        html : emailTemplate({otp,subject:"confirm email"})
-    })
+
+
+    // await sendEmail({
+    //     to: email,
+    //     subject:"confirm email",
+    //     html : emailTemplate({otp,subject:"confirm email"})
+    // })
 
     const user = await userModel.create({
         fullname,
@@ -74,6 +76,12 @@ export const signupService = async ({fullname , email , gender,password , phone 
     })
 
     await redisClient.incr(attemptsKey(user._id))
+
+    await sendEmail({
+        to: email,
+        subject:"confirm email",
+        html : emailTemplate({otp,subject:"confirm email"})
+    })
 
     return {
         data : {
