@@ -18,8 +18,8 @@ export const routes ={
     confirmEmail : "/confirm-email",  // PATCH
     forgetPass : "/forget-password", //PATCH
     resetPassword : "/reset-password", // PATCH
-    uploadFile  :"/upload-file", // GET
-    resentConfirmEmailOtp : "resend-confirm-otp", //POST
+    uploadFile  :"/upload-file", // POST
+    resentConfirmEmailOtp : "/resend-confirm-otp", //POST
     logoutFromAllDevices : "/logout-from-all-devices", //POST
     logoutFromoneDevice : "/logout-from-one-device", //POST
     enable2fa : "/enable-2fa", //POST
@@ -139,7 +139,7 @@ router.patch(routes.resetPassword,validation(resetPasswordSchema),async(req,res)
 
 })
 
-router.get(routes.uploadFile,auth,uploadFile("general").single("image"),(req,res)=>{
+router.post(routes.uploadFile,auth,uploadFile("general").single("image"),(req,res)=>{
     console.log({
         body : req.body,
         files  :req.file
